@@ -2,6 +2,8 @@
 
 **Write-up:** [mitchellv.me/work/vita-agent-bridge](https://www.mitchellv.me/work/vita-agent-bridge) · by [Mitchell Vizensky](https://www.mitchellv.me), game UX designer
 
+If it's useful to you, you can [buy me a coffee on Ko-fi](https://ko-fi.com/Y4G62AHO0A). It helps keep these projects going.
+
 **See and control a PS Vita over the network, and let an AI agent do it.**
 
 A kernel plugin plus a TCP service that lives *inside* SceShell. It captures the
