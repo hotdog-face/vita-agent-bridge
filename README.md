@@ -77,23 +77,35 @@ python3 cli/vita.py status
 
 ## MCP server
 
-```json
-"mcpServers": {
-  "vita": {
-    "command": "python3",
-    "args": ["/path/to/vita-agent-bridge/mcp/vita_mcp.py"],
-    "env": {"VITA_HOST": "192.168.1.50"}
-  }
-}
+```sh
+claude mcp add --scope user vita -- python3 /path/to/vita-agent-bridge/mcp/vita_mcp.py
 ```
 
-Twenty-three tools. Looking and acting: `vita_screenshot`, `vita_press`,
-`vita_tap`, `vita_swipe`, `vita_unlock`. Apps: `vita_launch`, `vita_close_app`,
-`vita_status`. Files: `vita_list_files`, `vita_read_file`, `vita_file_info`,
-`vita_upload_file`, `vita_download_file`, `vita_make_folder`, `vita_copy`,
-`vita_move`, `vita_delete`, `vita_sha256`, `vita_fetch_url`, `vita_free_space`.
-Console: `vita_battery`, `vita_keep_awake`, `vita_reboot`.
-Standard library only, no pip install.
+Version 2 works hands-free across several consoles:
+
+- **Consoles by name, not address:** copy `mcp/consoles.example.json` to
+  `mcp/consoles.json` and give each console its Wi-Fi MAC. The server scans the
+  subnet (`VITA_SUBNET`, default `192.168.1`) for the bridge and matches by
+  MAC, so a new DHCP address changes nothing. `"protected": true` makes a
+  console look-only.
+- **`vita_status`** says, for every console, whether it answers, what is in
+  front and the battery. When a console can't be reached, it explains why
+  (asleep or off the network, or on the network with the bridge not started).
+- **`vita_install`** updates an installed app from a VPK over the bridge.
+  It backs up `ux0:app/<ID>` first, checks every file and rolls back by
+  itself on failure. **`vita_rollback`** restores a backup on demand.
+  **`vita_changes`** logs what agents changed and how to undo it.
+- **`vita_launch`** checks that the app is really in front, and launches
+  again if the first launch only opened its LiveArea page.
+- **`vita_tail`** and **`vita_crash_dumps`** read logs, and fetch crash dumps
+  with a summary of which thread crashed and where.
+- **`vita_guide`** returns recipes and rules for agents
+  ([mcp/GUIDE.md](mcp/GUIDE.md)).
+
+The token is read from `VITA_TOKEN`, from `VITA_TOKEN_FILE` /
+`~/.vita-agent-token`, or from the macOS Keychain (`VITA_TOKEN_KEYCHAIN`).
+Setting `VITA_HOST` still pins one console at one address. Standard library
+only.
 
 ## Security, plainly
 

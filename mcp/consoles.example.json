@@ -1,0 +1,4 @@
+{
+  "red": {"mac": "aa:bb:cc:dd:ee:01", "default": true, "note": "test console: experiments allowed"},
+  "blue": {"mac": "aa:bb:cc:dd:ee:02", "protected": true, "note": "daily console: looking only"}
+}

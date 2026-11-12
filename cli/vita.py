@@ -53,16 +53,43 @@ BUTTONS = {
 }
 
 
+def _keychain(service):
+    """macOS Keychain (security find-generic-password), or None."""
+    import getpass
+    import subprocess
+    try:
+        r = subprocess.run(["security", "find-generic-password", "-a", getpass.getuser(), "-s", service, "-w"],
+                           capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    value = r.stdout.strip()
+    return value if r.returncode == 0 and len(value) == 64 else None
+
+
+_cached_token = None
+
+
 def token():
+    """VITA_TOKEN, then VITA_TOKEN_FILE / ~/.vita-agent-token, then the macOS
+    Keychain item named by VITA_TOKEN_KEYCHAIN (default vita-bridge-companion-token)."""
+    global _cached_token
+    if _cached_token:
+        return _cached_token
     if os.environ.get("VITA_TOKEN"):
-        return os.environ["VITA_TOKEN"].strip()
+        _cached_token = os.environ["VITA_TOKEN"].strip()
+        return _cached_token
     path = Path(os.environ.get("VITA_TOKEN_FILE", Path.home() / ".vita-agent-token"))
     try:
         value = path.read_text().strip()
     except OSError:
-        raise SystemExit("No token: set VITA_TOKEN, or put it in %s" % path)
+        value = _keychain(os.environ.get("VITA_TOKEN_KEYCHAIN", "vita-bridge-companion-token"))
+        if not value:
+            raise SystemExit("No token: set VITA_TOKEN, put it in %s, or in the Keychain" % path)
+        _cached_token = value
+        return value
     if len(value) != 64:
         raise SystemExit("Token in %s must be exactly 64 characters" % path)
+    _cached_token = value
     return value
 
 
