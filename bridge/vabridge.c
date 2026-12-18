@@ -23,6 +23,7 @@
 #include <psp2/kernel/processmgr.h>
 #include <psp2/kernel/clib.h>
 #include <psp2/io/fcntl.h>
+#include <psp2/io/devctl.h>
 #include <psp2/io/stat.h>
 #include <psp2/io/dirent.h>
 #include <psp2/net/net.h>
@@ -448,10 +449,17 @@ static int handle(int s) {
         else if (xfer_start(s, 0, 0, path) == 0) return 1;
         else say(s, "ERR busy: transfers running, retry\n");
     } else if (starts(cmd, "df")) {
-        /* Free space before a big copy: "df ux0:" -> free/total bytes. */
+        /* Query the filesystem first. AppMgr only documents "ux0:". */
         const char *dev = path_arg(cmd + 2);
         uint64_t total = 0, free_bytes = 0;
-        int rc = dev ? sceAppMgrGetDevInfo(dev, &total, &free_bytes) : -1;
+        SceIoDevInfo info = {0};
+        int rc = dev ? sceIoDevctl(dev, 0x3001, NULL, 0, &info, sizeof(info)) : -1;
+        if (rc >= 0) {
+            total = info.max_size;
+            free_bytes = info.free_size;
+        } else if (dev && sceClibStrcmp(dev, "ux0:") == 0) {
+            rc = sceAppMgrGetDevInfo(dev, &total, &free_bytes);
+        }
         if (rc < 0) sceClibSnprintf(out, sizeof(out), "ERR df rc=0x%08X\n", rc);
         else sceClibSnprintf(out, sizeof(out), "OK df %s free=%llu total=%llu\n", dev,
                              (unsigned long long)free_bytes, (unsigned long long)total);
