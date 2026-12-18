@@ -6,6 +6,7 @@
  *
  * Port 1348, one command per connection, "AUTH <token> <command>\n":
  *   status | shot [half] | hold <mask> <ms> | stick <lx> <ly> <rx> <ry> <ms>
+ *   caps | pad <mask> <lx> <ly> <rx> <ry> <ms>
  *   awake <0|1> | kill-fg | ls <path> | get <path> | reboot | df <device>
  *   launch <TITLEID> [force] | close <TITLEID> | unlock | battery
  * 1.1 file management (fileops.c), works while a game runs:
@@ -119,7 +120,11 @@ static int parse_uint(const char **p, unsigned int *out) {
     while (**p == ' ') ++*p;
     if (**p < '0' || **p > '9') return -1;
     unsigned int v = 0;
-    while (**p >= '0' && **p <= '9') v = v * 10 + (unsigned int)(*(*p)++ - '0');
+    while (**p >= '0' && **p <= '9') {
+        unsigned int digit = (unsigned int)(*(*p)++ - '0');
+        if (v > (0xFFFFFFFFu - digit) / 10u) return -1;
+        v = v * 10 + digit;
+    }
     *out = v;
     return 0;
 }
@@ -190,6 +195,30 @@ static void hold_stick(unsigned int packed, unsigned int ms) {
     do { vakAnalog(packed, 32); sceKernelDelayThread(8000); }
     while (sceKernelGetProcessTimeWide() < end);
     vakAnalog(0x80808080, 0);
+}
+
+/* The server processes one command at a time. Hold both inputs in the
+ * same interval and release them locally even if the client disconnects. */
+static int hold_pad(const char *p) {
+    unsigned int v[6];
+    for (int i = 0; i < 6; ++i)
+        if (parse_uint(&p, &v[i]) < 0) return -1;
+    if (*p || !v[0] || v[1] > 255 || v[2] > 255 || v[3] > 255 ||
+        v[4] > 255 || v[5] < 16 || v[5] > 10000) return -1;
+
+    unsigned int sticks = v[1] << 24 | v[2] << 16 | v[3] << 8 | v[4];
+    SceUInt64 end = sceKernelGetProcessTimeWide() + (SceUInt64)v[5] * 1000;
+    int rc;
+    do {
+        rc = vakButtons(v[0], 32);
+        if (rc < 0) break;
+        rc = vakAnalog(sticks, 32);
+        if (rc < 0) break;
+        sceKernelDelayThread(8000);
+    } while (sceKernelGetProcessTimeWide() < end);
+    vakAnalog(0x80808080, 0);
+    vakButtons(0, 0);
+    return rc;
 }
 
 /* The lock screen: PS first (by hand the swipe only took after one), then
@@ -279,6 +308,10 @@ static int handle(int s) {
     } else if (starts(cmd, "shot")) {
         unsigned int step = sceClibStrncmp(cmd, "shot half", 9) == 0 ? 2 : 1;
         if (send_plane(s, 0, step) == 0) send_plane(s, 1, step);
+    } else if (starts(cmd, "caps")) {
+        say(s, "OK caps pad\n");
+    } else if (starts(cmd, "pad")) {
+        say(s, hold_pad(cmd + 3) < 0 ? "ERR pad <mask> <lx> <ly> <rx> <ry> <ms>\n" : "OK pad\n");
     } else if (starts(cmd, "hold")) {
         p = cmd + 4;
         if (parse_uint(&p, &v[0]) || parse_uint(&p, &v[1]) || v[1] > 10000) say(s, "ERR hold <mask> <ms<=10000>\n");
