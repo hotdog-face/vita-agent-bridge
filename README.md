@@ -91,13 +91,19 @@ python3 cli/vita.py status
 }
 ```
 
-Twenty-three tools. Looking and acting: `vita_screenshot`, `vita_press`,
-`vita_tap`, `vita_swipe`, `vita_unlock`. Apps: `vita_launch`, `vita_close_app`,
+Twenty-seven tools. Looking and acting: `vita_screenshot`, `vita_press`,
+`vita_tap`, `vita_swipe`, `vita_unlock`, `vita_stick`, `vita_sequence`,
+`vita_wait_for_change`, `vita_capabilities`. Apps: `vita_launch`, `vita_close_app`,
 `vita_status`. Files: `vita_list_files`, `vita_read_file`, `vita_file_info`,
 `vita_upload_file`, `vita_download_file`, `vita_make_folder`, `vita_copy`,
 `vita_move`, `vita_delete`, `vita_sha256`, `vita_fetch_url`, `vita_free_space`.
 Console: `vita_battery`, `vita_keep_awake`, `vita_reboot`.
 Standard library only, no pip install.
+
+See [MCP controls](docs/controls.md) for examples, platform setup and tests.
+With a 1.1 user module you can use both sticks, sequences and screen waits.
+Combining buttons and sticks in one step needs a user module built with
+`pad` support. Check `vita_capabilities` before updating anything.
 
 ## Security, plainly
 

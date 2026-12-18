@@ -8,6 +8,7 @@
     vita.py keys down down cross            # a sequence
     vita.py hold up,cross 600               # hold a mask for N ms
     vita.py stick 0 128 128 128 500         # analog: lx ly rx ry ms
+    vita.py pad l+cross 0 128 128 128 500   # hold buttons and sticks together
     vita.py tap 480 272 [ms]                # touch, screen pixels (960x544)
     vita.py swipe 880 110 200 500 800       # drag
     vita.py launch TITLEID [force]          # waits until it runs; force closes what is open
@@ -67,14 +68,22 @@ def token():
 
 
 def connect(host, command, timeout=15):
+    request = ("AUTH " + token() + " " + command + "\n").encode()
     conn = socket.create_connection((host, PORT), timeout=timeout)
-    conn.sendall(("AUTH " + token() + " " + command + "\n").encode())
+    try:
+        conn.sendall(request)
+    except OSError:
+        conn.close()
+        raise
     return conn
 
 
 def line(host, command, timeout=15):
-    with connect(host, command, timeout) as c:
-        return c.makefile("rb").readline(512).decode(errors="replace").strip()
+    with connect(host, command, timeout) as c, c.makefile("rb") as stream:
+        reply = stream.readline(4096)
+        if not reply.endswith(b"\n"):
+            raise ConnectionError("Incomplete bridge reply")
+        return reply.decode(errors="replace").strip()
 
 
 def _retry_busy(fn, *args):
@@ -184,37 +193,57 @@ def job_run(host, command, poll=0.5):
         time.sleep(poll)
 
 
-def write_png(path, width, height, rgba):
+def png_bytes(width, height, rgba):
     raw = b"".join(b"\0" + rgba[y * width * 4:(y + 1) * width * 4] for y in range(height))
 
     def chunk(tag, data):
         body = tag + data
         return struct.pack("!I", len(data)) + body + struct.pack("!I", zlib.crc32(body) & 0xFFFFFFFF)
 
-    png = (b"\x89PNG\r\n\x1a\n"
-           + chunk(b"IHDR", struct.pack("!IIBBBBB", width, height, 8, 6, 0, 0, 0))
-           + chunk(b"IDAT", zlib.compress(raw, 6)) + chunk(b"IEND", b""))
-    Path(path).write_bytes(png)
+    return (b"\x89PNG\r\n\x1a\n"
+            + chunk(b"IHDR", struct.pack("!IIBBBBB", width, height, 8, 6, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(raw, 6)) + chunk(b"IEND", b""))
 
 
-def shot(host, out, half):
-    """Two planes come back: the app's, then the shell's. Composite them."""
-    with connect(host, "shot half" if half else "shot", timeout=60) as c:
-        f = c.makefile("rb")
+def write_png(path, width, height, rgba):
+    Path(path).write_bytes(png_bytes(width, height, rgba))
+
+
+def capture(host, half, timeout=60):
+    """Return the composite and both source planes, without touching disk."""
+    deadline = time.monotonic() + timeout
+    with connect(host, "shot half" if half else "shot", timeout=timeout) as c:
+        def exact(size):
+            data = bytearray(size)
+            view = memoryview(data)
+            while view:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError("Screenshot deadline exceeded")
+                c.settimeout(remaining)
+                n = c.recv_into(view)
+                if not n:
+                    if data.startswith(b"ERR "):
+                        raise ValueError("Bridge refused screenshot")
+                    raise ConnectionError("Incomplete screenshot")
+                view = view[n:]
+            return bytes(data)
+
         planes = []
         for _ in range(2):
-            head = f.read(24)
-            if len(head) < 24:
-                break
-            magic, w, h, pitch, fmt, size = struct.unpack("<4sIIIII", head)
-            if magic != b"VSHT" or not size:
+            magic, w, h, pitch, fmt, size = struct.unpack("<4sIIIII", exact(24))
+            if magic != b"VSHT":
+                raise ValueError("Invalid screenshot header")
+            if not size:
                 planes.append(None)
                 continue
-            planes.append((w, h, f.read(size)))
-    app, shell = (planes + [None, None])[:2]
+            if not (0 < w <= 1920 and 0 < h <= 1088 and pitch == w and size == w*h*4):
+                raise ValueError("Invalid screenshot dimensions")
+            planes.append((w, h, exact(size)))
+    app, shell = planes
     base = app or shell
     if not base:
-        raise SystemExit("no pixels came back")
+        raise ConnectionError("No visible screen plane")
     w, h, pixels = base
     if app and shell and app[:2] == shell[:2]:       # shell overlays the app
         merged = bytearray(app[2])
@@ -225,6 +254,12 @@ def shot(host, out, half):
                 for ch in range(3):
                     merged[i + ch] = (over[i + ch] * alpha + merged[i + ch] * (255 - alpha)) // 255
         pixels = bytes(merged)
+    return (w, h, pixels), app, shell
+
+
+def shot(host, out, half):
+    frame, app, shell = capture(host, half)
+    w, h, pixels = frame
     write_png(out, w, h, pixels)
     stem = out[:-4] if out.endswith(".png") else out
     for name, plane in (("app", app), ("shell", shell)):
@@ -235,7 +270,8 @@ def shot(host, out, half):
 
 def mask(names):
     total = 0
-    for name in names.split(","):
+    for name in names.lower().replace("+", ",").split(","):
+        name = name.strip()
         if name not in BUTTONS:
             raise SystemExit("unknown button %r (have: %s)" % (name, ", ".join(sorted(BUTTONS))))
         total |= BUTTONS[name]
@@ -258,7 +294,7 @@ def main(argv):
 
     if cmd == "shot":
         shot(a.host, rest[0] if rest else "vita.png", a.half)
-    elif cmd in ("status", "kill-fg", "reboot"):
+    elif cmd in ("status", "kill-fg", "reboot", "caps"):
         print(line(a.host, cmd))
     elif cmd == "press":
         print(line(a.host, "hold %d %s" % (mask(rest[0]), rest[1] if len(rest) > 1 else "100")))
@@ -269,6 +305,14 @@ def main(argv):
         print(line(a.host, "hold %d %s" % (mask(rest[0]), rest[1])))
     elif cmd == "stick":
         print(line(a.host, "stick " + " ".join(rest)))
+    elif cmd == "pad":
+        if len(rest) != 6 or not all(n.isascii() and n.isdigit() and len(n) <= 5 for n in rest[1:]):
+            raise SystemExit("pad <buttons> <lx> <ly> <rx> <ry> <ms>")
+        if any(int(n) > 255 for n in rest[1:5]) or not 16 <= int(rest[5]) <= 10000:
+            raise SystemExit("pad axes must be 0..255 and hold time 16..10000 ms")
+        reply = line(a.host, "pad %d %s" % (mask(rest[0]), " ".join(rest[1:])))
+        print(reply)
+        return 0 if reply == "OK pad" else 1
     elif cmd == "tap":
         print(line(a.host, "touch %s %s %s" % (rest[0], rest[1], rest[2] if len(rest) > 2 else "120")))
     elif cmd == "swipe":

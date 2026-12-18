@@ -5,7 +5,7 @@ Gives any MCP-speaking agent the loop this project is built around: look at the
 screen, press something, look again. Speaks MCP over stdio with no dependencies
 beyond the standard library.
 
-Configure (Claude Desktop / Claude Code, claude_desktop_config.json):
+Configure in an MCP client that supports stdio:
 
     "mcpServers": {
       "vita": {
@@ -18,7 +18,6 @@ Configure (Claude Desktop / Claude Code, claude_desktop_config.json):
 The token is read the same way as the CLI: VITA_TOKEN, or VITA_TOKEN_FILE,
 or ~/.vita-agent-token.
 """
-import base64
 import contextlib
 import json
 import os
@@ -28,9 +27,11 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "cli"))
 import vita as cli  # noqa: E402
+import vita_controls as controls  # noqa: E402
 
 HOST = os.environ.get("VITA_HOST", "")
 PROTOCOL = "2024-11-05"
+PROTOCOLS = (PROTOCOL, "2025-03-26", "2025-06-18", "2025-11-25")
 
 TOOLS = [
     {
@@ -46,44 +47,22 @@ TOOLS = [
     },
     {
         "name": "vita_press",
-        "description": "Press buttons in sequence, e.g. ['down','down','cross']. Names: "
+        "description": "Press buttons in sequence, e.g. ['down','down','L+cross']. Use + or comma for a chord. Names: "
                        "cross circle square triangle up down left right l r start select ps "
                        "volup voldown. Games take these; the system shell ignores everything "
                        "but ps, so use vita_tap there.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "buttons": {"type": "array", "items": {"type": "string"}},
-                "hold_ms": {"type": "integer", "description": "How long to hold each (default 100)."},
-            },
-            "required": ["buttons"],
-        },
+        "inputSchema": controls.SCHEMAS["vita_press"],
     },
     {
         "name": "vita_tap",
         "description": "Tap the front touchscreen at screen pixels (960x544 space). The only "
                        "way to drive the system shell, its dialogs and LiveArea pages.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "x": {"type": "integer"}, "y": {"type": "integer"},
-                "hold_ms": {"type": "integer"},
-            },
-            "required": ["x", "y"],
-        },
+        "inputSchema": controls.SCHEMAS["vita_tap"],
     },
     {
         "name": "vita_swipe",
         "description": "Drag across the touchscreen from one point to another.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "x1": {"type": "integer"}, "y1": {"type": "integer"},
-                "x2": {"type": "integer"}, "y2": {"type": "integer"},
-                "ms": {"type": "integer", "description": "Duration, 16-10000 (default 400)."},
-            },
-            "required": ["x1", "y1", "x2", "y2"],
-        },
+        "inputSchema": controls.SCHEMAS["vita_swipe"],
     },
     {
         "name": "vita_launch",
@@ -236,7 +215,7 @@ TOOLS = [
         "description": "Swipe the lock screen away (PS, then the page-curl drag).",
         "inputSchema": {"type": "object", "properties": {}},
     },
-]
+] + controls.TOOLS
 
 
 def text(body):
@@ -251,24 +230,23 @@ def call(name, args):
 
 def _call(name, args):
     if not HOST:
-        return text("VITA_HOST is not set: point it at the console's IP.")
+        raise ValueError("VITA_HOST is not set: point it at the console's IP.")
+    if not isinstance(args, dict):
+        raise ValueError("Expected a JSON object for tool arguments")
+    if name in controls.SCHEMAS:
+        return controls.control(HOST, name, args)
+    if name == "vita_capabilities":
+        caps = controls.capabilities(HOST)
+        return text(json.dumps({"combined_buttons_and_sticks": "pad" in caps,
+                                "input_coordinates": [960, 544], "extensions": caps}))
     if name == "vita_screenshot":
-        out = Path(tempfile.gettempdir()) / "vita-mcp-shot.png"
-        cli.shot(HOST, str(out), bool(args.get("half")))
-        data = base64.b64encode(out.read_bytes()).decode()
-        return {"content": [{"type": "image", "data": data, "mimeType": "image/png"}]}
-    if name == "vita_press":
-        hold = int(args.get("hold_ms", 100))
-        return text("\n".join(cli.line(HOST, "hold %d %d" % (cli.mask(b), hold)) for b in args["buttons"]))
-    if name == "vita_tap":
-        return text(cli.line(HOST, "touch %d %d %d" % (args["x"], args["y"], int(args.get("hold_ms", 120)))))
-    if name == "vita_swipe":
-        return text(cli.line(HOST, "swipe %d %d %d %d %d" % (
-            args["x1"], args["y1"], args["x2"], args["y2"], int(args.get("ms", 400)))))
+        if type(args.get("half", False)) is not bool:
+            raise ValueError("half must be boolean")
+        return {"content": [controls.image(controls.frame(HOST, args.get("half", False)))]}
     if name == "vita_launch":
         return text(cli.line(HOST, "launch %s%s" % (args["title_id"], " force" if args.get("force") else ""), 45))
     if name == "vita_status":
-        return text(cli.line(HOST, "status"))
+        return text(controls.observe(HOST, "status"))
     if name == "vita_close_app":
         if args.get("title_id"):
             return text(cli.line(HOST, "close " + args["title_id"]))
@@ -294,7 +272,7 @@ def _call(name, args):
         return text(cli.job_run(HOST, "fetch %s\t%s%s" % (args["url"], args["remote_path"],
                                                           "\t" + sha if sha else "")))
     if name == "vita_battery":
-        return text(cli.line(HOST, "battery", 30))
+        return text(controls.observe(HOST, "battery"))
     if name == "vita_unlock":
         return text(cli.line(HOST, "unlock", 30))
     if name == "vita_keep_awake":
@@ -302,7 +280,7 @@ def _call(name, args):
     if name == "vita_reboot":
         return text(cli.line(HOST, "reboot"))
     if name == "vita_free_space":
-        return text(cli.line(HOST, "df " + args.get("device", "ux0:")))
+        return text(controls.observe(HOST, "df " + args.get("device", "ux0:")))
     if name == "vita_list_files":
         rows = []
         with cli.connect(HOST, "ls " + args["path"]) as c:
@@ -329,10 +307,13 @@ def _call(name, args):
         out = Path(tempfile.gettempdir()) / Path(args["path"].replace(":", "_")).name
         out.write_bytes(data)
         return text("%d bytes saved to %s" % (len(data), out))
-    return text("unknown tool " + name)
+    raise ValueError("Unknown tool")
 
 
 def main():
+    # MCP stdio uses UTF-8 even when the host locale uses another encoding.
+    if hasattr(sys.stdin, "reconfigure"):
+        sys.stdin.reconfigure(encoding="utf-8")
     for raw in sys.stdin:
         raw = raw.strip()
         if not raw:
@@ -341,22 +322,25 @@ def main():
             msg = json.loads(raw)
         except json.JSONDecodeError:
             continue
-        method, mid = msg.get("method"), msg.get("id")
+        if not isinstance(msg, dict) or "id" not in msg:
+            continue
+        method, mid = msg.get("method"), msg["id"]
+        params = msg.get("params")
+        if not isinstance(params, dict):
+            params = {}
         if method == "initialize":
-            result = {"protocolVersion": PROTOCOL,
+            requested = params.get("protocolVersion")
+            result = {"protocolVersion": requested if requested in PROTOCOLS else PROTOCOL,
                       "capabilities": {"tools": {}},
                       "serverInfo": {"name": "vita-agent-bridge", "version": "1.1.0"}}
         elif method == "tools/list":
             result = {"tools": TOOLS}
         elif method == "tools/call":
-            params = msg.get("params", {})
             try:
-                result = call(params.get("name", ""), params.get("arguments") or {})
-            except Exception as e:                      # a dead console must not kill the server
+                result = call(params.get("name", ""), params.get("arguments", {}))
+            except (Exception, SystemExit) as e:        # CLI errors must not end the MCP session
                 result = {"content": [{"type": "text", "text": "%s: %s" % (type(e).__name__, e)}],
                           "isError": True}
-        elif mid is None:                               # notification, nothing to answer
-            continue
         else:
             result = {}
         sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": mid, "result": result}) + "\n")
